@@ -31,6 +31,9 @@ class Order(BaseModel):
     user_email: str
     user_role: str
     user_service_instance_id: str
+    notification_status: str = "pending"
+    notification_id: str | None = None
+    notification_service_instance_id: str | None = None
     created_at: datetime = Field(default_factory=utc_now)
     status: str = "created"
 
@@ -46,3 +49,22 @@ class LookupResponse(BaseModel):
     strategy: str
     service_name: str
     instance: ServiceInstance
+
+
+class NotificationCreateRequest(BaseModel):
+    user_id: int = Field(..., ge=1)
+    channel: str = Field(default="email", min_length=1, max_length=32)
+    recipient: str = Field(..., min_length=3, max_length=255)
+    subject: str = Field(..., min_length=1, max_length=128)
+    message: str = Field(..., min_length=1, max_length=2000)
+    metadata: dict[str, str | int] = Field(default_factory=dict)
+
+
+class NotificationResponse(BaseModel):
+    notification_id: str
+    user_id: int
+    channel: str
+    recipient: str
+    subject: str
+    message: str
+    status: str
