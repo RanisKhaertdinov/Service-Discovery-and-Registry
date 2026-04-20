@@ -1,0 +1,63 @@
+services:
+  service-registry:
+    build:
+      context: ./service-registry
+    container_name: service-registry
+    environment:
+      PORT: 8000
+      HOST: 0.0.0.0
+      LOG_LEVEL: INFO
+    ports:
+      - "18000:8000"
+
+  user-service:
+    build:
+      context: ./user-service
+    container_name: user-service
+    depends_on:
+      - service-registry
+    environment:
+      SERVICE_NAME: user-service
+      SERVICE_HOST: user-service
+      SERVICE_PORT: 8001
+      REGISTRY_URL: http://service-registry:8000
+      HEARTBEAT_INTERVAL: 10
+      TTL_SECONDS: 30
+    ports:
+      - "18001:8001"
+
+  notification-service:
+    build:
+      context: ./notification-service
+    container_name: notification-service
+    depends_on:
+      - service-registry
+    environment:
+      SERVICE_NAME: notification-service
+      SERVICE_HOST: notification-service
+      SERVICE_PORT: 8003
+      REGISTRY_URL: http://service-registry:8000
+      HEARTBEAT_INTERVAL: 10
+      TTL_SECONDS: 30
+    ports:
+      - "18003:8003"
+
+  order-service:
+    build:
+      context: ./order-service
+    container_name: order-service
+    depends_on:
+      - service-registry
+      - user-service
+      - notification-service
+    environment:
+      SERVICE_NAME: order-service
+      SERVICE_HOST: order-service
+      SERVICE_PORT: 8002
+      REGISTRY_URL: http://service-registry:8000
+      USER_SERVICE_NAME: user-service
+      NOTIFICATION_SERVICE_NAME: notification-service
+      HEARTBEAT_INTERVAL: 10
+      TTL_SECONDS: 30
+    ports:
+      - "18002:8002"

@@ -10,7 +10,14 @@ import httpx
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request, status
 
-from .models import LookupResponse, Order, OrderCreateRequest, UserDTO
+from .models import (
+    LookupResponse,
+    NotificationCreateRequest,
+    NotificationResponse,
+    Order,
+    OrderCreateRequest,
+    UserDTO,
+)
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
 logger = logging.getLogger(__name__)
@@ -21,6 +28,7 @@ SERVICE_HOST = os.getenv("SERVICE_HOST", "127.0.0.1")
 SERVICE_PORT = int(os.getenv("SERVICE_PORT", "8002"))
 REGISTRY_URL = os.getenv("REGISTRY_URL", "http://127.0.0.1:8000")
 USER_SERVICE_NAME = os.getenv("USER_SERVICE_NAME", "user-service")
+NOTIFICATION_SERVICE_NAME = os.getenv("NOTIFICATION_SERVICE_NAME", "notification-service")
 LOOKUP_STRATEGY = os.getenv("LOOKUP_STRATEGY", "round_robin")
 TTL_SECONDS = int(os.getenv("TTL_SECONDS", "30"))
 HEARTBEAT_INTERVAL = int(os.getenv("HEARTBEAT_INTERVAL", "10"))
@@ -82,8 +90,8 @@ async def heartbeat_loop(client: httpx.AsyncClient) -> None:
             logger.error("Heartbeat failed: %s", exc)
 
 
-async def lookup_user_service(client: httpx.AsyncClient) -> LookupResponse:
-    url = f"{REGISTRY_URL}/lookup/{USER_SERVICE_NAME}"
+async def lookup_service(client: httpx.AsyncClient, service_name: str) -> LookupResponse:
+    url = f"{REGISTRY_URL}/lookup/{service_name}"
     try:
         response = await client.get(url, params={"strategy": LOOKUP_STRATEGY})
     except httpx.HTTPError as exc:
@@ -95,7 +103,7 @@ async def lookup_user_service(client: httpx.AsyncClient) -> LookupResponse:
     if response.status_code == status.HTTP_404_NOT_FOUND:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"No active instances found for '{USER_SERVICE_NAME}'.",
+            detail=f"No active instances found for '{service_name}'.",
         )
     try:
         response.raise_for_status()
@@ -128,6 +136,33 @@ async def fetch_user(client: httpx.AsyncClient, user_id: int, lookup: LookupResp
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=f"Invalid response from user-service: {exc}",
+        ) from exc
+
+
+async def send_notification_request(
+    client: httpx.AsyncClient,
+    lookup: LookupResponse,
+    payload: NotificationCreateRequest,
+) -> NotificationResponse:
+    target_url = f"http://{lookup.instance.host}:{lookup.instance.port}/notifications"
+    try:
+        response = await client.post(target_url, json=payload.model_dump(mode="json"))
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "Selected notification-service instance "
+                f"'{lookup.instance.instance_id}' is unavailable: {exc}"
+            ),
+        ) from exc
+
+    try:
+        response.raise_for_status()
+        return NotificationResponse.model_validate(response.json())
+    except (httpx.HTTPError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Invalid response from notification-service: {exc}",
         ) from exc
 
 
@@ -168,8 +203,25 @@ async def health() -> dict[str, str]:
 async def create_order(payload: OrderCreateRequest, request: Request) -> Order:
     client: httpx.AsyncClient = request.app.state.http_client
 
-    lookup = await lookup_user_service(client)
-    user = await fetch_user(client=client, user_id=payload.user_id, lookup=lookup)
+    user_lookup = await lookup_service(client, USER_SERVICE_NAME)
+    user = await fetch_user(client=client, user_id=payload.user_id, lookup=user_lookup)
+
+    notification_lookup = await lookup_service(client, NOTIFICATION_SERVICE_NAME)
+    notification_payload = NotificationCreateRequest(
+        user_id=payload.user_id,
+        recipient=user.email,
+        subject=f"Order created: {payload.item}",
+        message=(
+            f"Order for '{payload.item}' was created successfully. "
+            f"Quantity: {payload.quantity}."
+        ),
+        metadata={
+            "item": payload.item,
+            "quantity": payload.quantity,
+            "source_service": SERVICE_NAME,
+        },
+    )
+    notification = await send_notification_request(client, notification_lookup, notification_payload)
 
     order = Order(
         order_id=str(uuid.uuid4()),
@@ -179,7 +231,10 @@ async def create_order(payload: OrderCreateRequest, request: Request) -> Order:
         user_name=user.name,
         user_email=user.email,
         user_role=user.role,
-        user_service_instance_id=lookup.instance.instance_id,
+        user_service_instance_id=user_lookup.instance.instance_id,
+        notification_status=notification.status,
+        notification_id=notification.notification_id,
+        notification_service_instance_id=notification_lookup.instance.instance_id,
     )
     return await request.app.state.storage.create(order)
 
