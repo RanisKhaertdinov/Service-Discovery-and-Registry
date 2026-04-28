@@ -6,25 +6,16 @@ Show dynamic service registration, service discovery, order creation, and notifi
 
 ## Steps
 
-1. Start the stack:
-   ```bash
-   docker compose up --build
-   ```
-2. Verify registry state:
-   ```bash
-   curl http://localhost:18000/services
-   ```
-3. Create an order:
-   ```bash
-   curl -X POST http://localhost:18002/orders \
-     -H "Content-Type: application/json" \
-     -d "{\"user_id\": 1, \"item\": \"Keyboard\", \"quantity\": 2}"
-   ```
-4. Copy `notification_id` from the order response and inspect the notification:
-   ```bash
-   curl http://localhost:18003/notifications
-   ```
-5. Stop one service and show that the registry eventually removes its instance from `/services`.
+1. Start the system with `docker compose up --build`.
+2. Open the Swagger UI for the available services.
+3. Check the registry state using the `/services` endpoint.
+4. Create an order through the `order-service` Swagger interface.
+5. Verify through the `notification-service` Swagger interface that a notification was created.
+6. Stop one service container.
+7. Wait until heartbeats from the stopped service instance stop.
+8. Use the Swagger endpoint `/lookup/{service_name}` to verify that the stopped instance is no longer returned after its TTL expires.
+9. Wait for the cleanup task to remove the stale instance from the stored registry state.
+10. Check the `/services` endpoint again through Swagger to confirm that the removed instance is no longer present.
 
 ## Expected result
 
